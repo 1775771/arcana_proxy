@@ -1,0 +1,151 @@
+{% macro card_tile(card) %}
+{% set fallback_img = (card.images.get(default_lang) or card.images.get('en') or (card.images.values() | list | first))[0] if card.images else '' %}
+{% set default_img = card.default_image or fallback_img %}
+<div class="card"
+     data-images='{{ card.images | tojson }}'
+     data-backs='{{ (card.backs or {}) | tojson }}'
+     data-front="{{ default_img }}"
+     data-quantity="{{ card.quantity }}"
+     data-section="{{ card.section }}"
+     data-is-back="{{ 'true' if card.is_back else 'false' }}">
+    <div class="card-name">
+        {{ card.name }}
+        {% if card.quantity > 1 %}
+            <span class="card-qty">{{ card.quantity }}</span>
+        {% endif %}
+    </div>
+
+    <img src="{{ default_img }}" class="card-image" alt="{{ card.name }}">
+
+    <button class="art-button">Change art</button>
+    <button class="flip-button hidden" type="button">Flip card</button>
+</div>
+{% endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Arcana Proxy</title>
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='mtg.png') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<header class="top-bar">
+    <div class="site-name">
+        <a href="/" class="site-link">Arcana Proxy</a>
+    </div>
+
+    <div class="top-controls">
+        {% if cards %}
+        <form method="POST" action="/" class="deck-search">
+            <input type="text" name="deck_url"
+                   placeholder="Paste Archidekt deck URL"
+                   required>
+            <button type="submit">Load</button>
+        </form>
+        {% endif %}
+
+        <button id="theme-toggle" title="Toggle theme">🌙</button>
+    </div>
+</header>
+
+{% if not cards %}
+<div class="home-search">
+    <img src="{{ url_for('static', filename='logo.png') }}" alt="Logo" class="home-logo">
+    <form method="POST" class="home-search-form">
+        <input type="text" name="deck_url"
+               placeholder="Paste an Archidekt deck URL"
+               required>
+        <button type="submit">Load deck</button>
+    </form>
+</div>
+{% endif %}
+
+{% if cards %}
+<div class="deck-info">
+    <h2>
+        {{ commander_label }} — {{ deck_format }} — {{ total_cards }} cards
+    </h2>
+</div>
+
+{% for section in sections %}
+<section class="deck-section">
+    <h3 class="section-title">
+        {{ section.title }}
+        <span class="section-count">{{ section.cards | sum(attribute='quantity') }}</span>
+
+        {% if section.title == 'Back / Commander' %}
+        <label class="print-toggle">
+            <input type="checkbox" id="print-back" checked>
+            <span class="toggle-track"></span>
+            <span>Print card back</span>
+        </label>
+        {% elif section.title == 'Tokens' %}
+        <label class="print-toggle">
+            <input type="checkbox" id="print-tokens" checked>
+            <span class="toggle-track"></span>
+            <span>Print tokens</span>
+        </label>
+        {% elif section.title == 'Rest' %}
+        <label class="print-toggle">
+            <input type="checkbox" id="print-rest">
+            <span class="toggle-track"></span>
+            <span>Print rest</span>
+        </label>
+        {% endif %}
+    </h3>
+    <div class="grid">
+        {% for card in section.cards %}
+            {{ card_tile(card) }}
+        {% endfor %}
+    </div>
+</section>
+{% endfor %}
+
+<button id="done-button" type="button">Done</button>
+{% endif %}
+
+<footer class="site-footer{% if cards %} with-done{% endif %}">
+    created by n1775
+</footer>
+
+<!-- Card Art Selector Modal -->
+<div id="art-modal" class="modal hidden">
+    <div class="modal-content">
+        <span class="close">&times;</span>
+        <div id="language-selector" class="language-selector"></div>
+        <div id="art-grid"></div>
+    </div>
+</div>
+
+<!-- PDF Generation Status Modal -->
+<div id="pdf-modal" class="modal hidden">
+    <div class="modal-content pdf-loading">
+        <p>Generating PDF…</p>
+    </div>
+</div>
+
+<!-- Real-Time Deck Loading Progress Modal -->
+<div id="deck-loading-modal" class="modal hidden">
+    <div class="modal-content loading-content">
+        <h3>Loading Deck</h3>
+        <p id="loading-card-info">Analyzing deck structure...</p>
+        <div class="progress-bar-container">
+            <div id="progress-bar" class="progress-bar"></div>
+        </div>
+        <p id="loading-timer">Estimated time remaining: Calculating...</p>
+    </div>
+</div>
+
+{% if cards %}
+<script>
+    window.DECK_ID = "{{ deck_id }}";
+    window.DEFAULT_LANG = "{{ default_lang }}";
+    window.ONLY_DEFAULT_LANG = {{ only_default_lang | tojson }};
+</script>
+{% endif %}
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+
+</body>
+</html>
