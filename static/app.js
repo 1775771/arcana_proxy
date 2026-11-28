@@ -184,6 +184,15 @@ document.querySelectorAll(".art-button").forEach(button => {
         const defaultLangSetting = window.DEFAULT_LANG || "en";
         let showOnlyDefault = window.ONLY_DEFAULT_LANG ?? false;
 
+        // Language of the art currently on the card (the deck's printing, or whatever was picked last)
+        const current = currentFront(activeCard);
+        const currentLang = allLangs.find(l => (imagesByLang[l] || []).includes(current));
+
+        // If the current art isn't in the default language, its language must be visible
+        if (currentLang && currentLang !== defaultLangSetting) showOnlyDefault = false;
+
+        let preferredLang = currentLang || defaultLangSetting;
+
         function updateModalView() {
             if (!langSelector) return;
             langSelector.innerHTML = "";
@@ -218,6 +227,7 @@ document.querySelectorAll(".art-button").forEach(button => {
                 btn.dataset.lang = lang;
                 btn.textContent = LANG_NAMES[lang] || lang.toUpperCase();
                 btn.addEventListener("click", () => {
+                    preferredLang = lang;
                     document.querySelectorAll(".lang-btn").forEach(b => b.classList.remove("active"));
                     btn.classList.add("active");
                     renderArtGrid(imagesByLang[lang]);
@@ -225,9 +235,12 @@ document.querySelectorAll(".art-button").forEach(button => {
                 langSelector.appendChild(btn);
             });
 
-            const selectedLang = imagesByLang[defaultLangSetting]
-                ? defaultLangSetting
-                : (imagesByLang["en"] ? "en" : targetLangs[0]);
+            // Open on the language being browsed, else the default, else English, else the first one
+            const selectedLang = targetLangs.includes(preferredLang)
+                ? preferredLang
+                : (imagesByLang[defaultLangSetting] && targetLangs.includes(defaultLangSetting)
+                    ? defaultLangSetting
+                    : (targetLangs.includes("en") ? "en" : targetLangs[0]));
 
             const activeBtn = langSelector.querySelector(`[data-lang="${selectedLang}"]`) || langSelector.children[1];
             if (activeBtn) activeBtn.classList.add("active");
