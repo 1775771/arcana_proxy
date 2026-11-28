@@ -1,5 +1,6 @@
 {% macro card_tile(card) %}
-{% set default_img = (card.images.get(default_lang) or card.images.get('en') or (card.images.values() | list | first))[0] if card.images else '' %}
+{% set fallback_img = (card.images.get(default_lang) or card.images.get('en') or (card.images.values() | list | first))[0] if card.images else '' %}
+{% set default_img = card.default_image or fallback_img %}
 <div class="card"
      data-images='{{ card.images | tojson }}'
      data-backs='{{ (card.backs or {}) | tojson }}'
@@ -64,7 +65,7 @@
 {% if cards %}
 <div class="deck-info">
     <h2>
-        {{ commander_label }} — {{ total_cards }} cards
+        {{ commander_label }} — {{ deck_format }} — {{ total_cards }} cards
     </h2>
 </div>
 
