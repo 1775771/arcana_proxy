@@ -48,7 +48,7 @@ Dependencies:
 - concurrent.futures: Parallel fetching of card images.
 - collections.OrderedDict: LRU-style cache implementation.
 
-Made by n1775
+Made by 1775
 """
 # pylint: disable=wrong-import-order
 # pylint: disable=no-name-in-module
@@ -321,11 +321,28 @@ def cache_set(key, value):
 SECTION_ORDER = {"back": 0, "commander": 1, "main": 2, "token": 3, "other": 4}
 
 SECTION_GROUPS = [
-    ("Back / Commander", ("back", "commander")),
-    ("Main Deck", ("main",)),
-    ("Tokens", ("token",)),
-    ("Rest", ("other",)),
+    ("back", "Back", ("back", "commander")),
+    ("main", "Main Deck", ("main",)),
+    ("tokens", "Tokens", ("token",)),
+    ("rest", "Rest", ("other",)),
 ]
+
+# Archidekt categories that hold the deck's "leader" cards
+LEADER_CATEGORIES = {"commander": "Commander", "oathbreaker": "Oathbreaker", "signature spell": "Signature Spell"}
+
+# Archidekt "deckFormat" ids. Unknown ids fall back to "Deck".
+DECK_FORMATS = {
+    1: "Standard", 2: "Modern", 3: "Commander / EDH", 4: "Legacy", 5: "Vintage",
+    6: "Pauper", 7: "Custom", 8: "Frontier", 9: "Future Standard", 10: "Penny Dreadful",
+    11: "1v1 Commander", 12: "Dual Commander", 13: "Brawl", 14: "Oathbreaker",
+    15: "Pioneer", 16: "Historic", 17: "Pauper EDH", 18: "Alchemy", 19: "Explorer",
+    20: "Historic Brawl", 21: "Gladiator", 22: "Premodern", 23: "PreDH",
+}
+
+
+def get_deck_format(deck_json: dict) -> str:
+    """Human-readable format name of an Archidekt deck."""
+    return DECK_FORMATS.get(deck_json.get("deckFormat"), "Deck")
 
 
 def get_excluded_categories(deck_json: dict) -> set:
@@ -348,7 +365,7 @@ def is_token_entry(entry: dict) -> bool:
 def classify_entry(entry: dict, excluded: set) -> str:
     """Return 'commander', 'token', 'other' or 'main' for an Archidekt card entry."""
     cats = [c.lower() for c in entry.get("categories", [])]
-    if "commander" in cats:
+    if any(c in LEADER_CATEGORIES for c in cats):
         return "commander"
     if is_token_entry(entry):
         return "token"
@@ -357,13 +374,15 @@ def classify_entry(entry: dict, excluded: set) -> str:
     return "main"
 
 
-def group_sections(cards: list) -> list:
+def group_sections(cards: list, leader_label=None) -> list:
     """Group cards into display sections, skipping empty ones."""
     sections = []
-    for title, keys in SECTION_GROUPS:
+    for key, title, keys in SECTION_GROUPS:
         group = [c for c in cards if c.get("section") in keys]
         if group:
-            sections.append({"title": title, "cards": group})
+            if key == "back" and leader_label:
+                title = f"Back / {leader_label}"
+            sections.append({"key": key, "title": title, "cards": group})
     return sections
 
 
@@ -374,97 +393,67 @@ ONLY_DEFAULT_LANGUAGE = False
 
 
 def fetch_scryfall_images(card_name: str) -> dict:
-    """Fetch PNG image URLs, DFC backs, and tokens for a card from Scryfall with rate-limiting and 429 retry handling."""
-    global last_scryfall_request
-
+    """Fetch all PNGs (every page), DFC backs and tokens for a card."""
     cached = cache_get(card_name)
     if cached is not None:
         return cached
 
-    url = "https://api.scryfall.com/cards/search"
+    empty = {"images": {}, "backs": {}, "ids": {}, "dfc_back": None, "tokens": []}
     params = {
         "q": f'!"{card_name}" lang:any',
         "unique": "prints",
         "include_multilingual": "true",
-        "include_extras": "true"
+        "include_extras": "true",
     }
 
-    # Up to 4 attempts for rate-limit backoff
-    for attempt in range(4):
-        try:
-            with scryfall_lock:
-                now = time.monotonic()
-                wait = SCRYFALL_INTERVAL - (now - last_scryfall_request)
+    all_cards = []
+    next_url = "https://api.scryfall.com/cards/search"
+    complete = True
+    while next_url:
+        data = scryfall_get(next_url, params)
+        params = None  # next_page already contains the query
+        if data is None:
+            complete = False
+            break
+        all_cards.extend(data.get("data", []))
+        next_url = data.get("next_page") if data.get("has_more") else None
 
-                if wait > 0:
-                    time.sleep(wait)
+    if not all_cards:
+        return empty
 
-                last_scryfall_request = time.monotonic()
+    images_by_lang = defaultdict(list)
+    back_map = {}
+    ids_map = {}  # Scryfall printing id -> front PNG
+    dfc_back_image = None
+    tokens = []
 
-            response = requests.get(
-                url,
-                params=params,
-                headers=SCRYFALL_HEADERS,
-                timeout=10
-            )
+    for card in all_cards:
+        lang = card.get("lang", "en")
+        png = card_png(card)
+        if png:
+            images_by_lang[lang].append(png)
+            ids_map[card["id"]] = png
+            back_png = card_back_png(card)
+            if back_png:
+                back_map[png] = back_png
+                dfc_back_image = dfc_back_image or back_png
 
-            if response.status_code == 429:
-                retry_after = float(response.headers.get("Retry-After", 1.5))
-                time.sleep(retry_after * (attempt + 1))
-                continue
+        for part in card.get("all_parts", []):
+            if part.get("component") == "token":
+                t_name = part.get("name")
+                if t_name and not any(t["name"] == t_name for t in tokens):
+                    tokens.append({"name": t_name, "uri": part.get("uri")})
 
-            response.raise_for_status()
-            data = response.json()
-
-            images_by_lang = defaultdict(list)
-            back_map = {}
-            dfc_back_image = None
-            tokens = []
-
-            for card in data.get("data", []):
-                lang = card.get("lang", "en")
-
-                if "image_uris" in card:
-                    png = card["image_uris"].get("png")
-                    if png:
-                        images_by_lang[lang].append(png)
-
-                elif "card_faces" in card:
-                    png = (card["card_faces"][0].get("image_uris") or {}).get("png")
-                    if png:
-                        images_by_lang[lang].append(png)
-                        back_png = card_back_png(card)
-                        if back_png:
-                            back_map[png] = back_png
-                            dfc_back_image = dfc_back_image or back_png
-
-                if "all_parts" in card:
-                    for part in card.get("all_parts", []):
-                        if part.get("component") == "token":
-                            t_name = part.get("name")
-                            if t_name and not any(t["name"] == t_name for t in tokens):
-                                tokens.append({
-                                    "name": t_name,
-                                    "uri": part.get("uri")
-                                })
-
-            result = {
-                "images": dict(images_by_lang),
-                "backs": back_map,
-                "dfc_back": dfc_back_image,
-                "tokens": tokens
-            }
-            cache_set(card_name, result)
-            return result
-            return result
-
-        except requests.RequestException as e:
-            if attempt == 3:
-                print(f"Scryfall error for {card_name}: {e}", flush=True)
-                return {"images": {}, "dfc_back": None, "tokens": []}
-            time.sleep(1.0)
-
-    return {"images": {}, "dfc_back": None, "tokens": []}
+    result = {
+        "images": dict(images_by_lang),
+        "backs": back_map,
+        "ids": ids_map,
+        "dfc_back": dfc_back_image,
+        "tokens": tokens,
+    }
+    if complete:  # don't cache a partial result
+        cache_set(card_name, result)
+    return result
 
 
 def scryfall_throttle():
@@ -510,36 +499,58 @@ def scryfall_get(url: str, params=None):
 
 
 def fetch_token_image(uri: str) -> dict:
-    """Fetch a token and all its printings: {"images": {lang: [png, ...]}}, linked print first."""
+    """Fetch a token and all its printings in every language: {"images": {lang: [png, ...]}, "backs": {...}}."""
     cached = cache_get(uri)
     if cached is not None:
         return cached
 
     card = scryfall_get(uri)
     if not card:
-        return {"images": {}}
+        return {"images": {}, "backs": {}}
 
     images = defaultdict(list)
     backs = {}
-    default_png = card_png(card)
-    if default_png:
-        images[card.get("lang", "en")].append(default_png)
-        if card_back_png(card):
-            backs[default_png] = card_back_png(card)
 
-    prints_uri = card.get("prints_search_uri")
-    if prints_uri:
-        data = scryfall_get(prints_uri)
-        for p in (data or {}).get("data", []):
-            png = card_png(p)
-            lang = p.get("lang", "en")
-            if png and png not in images[lang]:
-                images[lang].append(png)
-            if png and card_back_png(p):
-                backs[png] = card_back_png(p)
+    def add(c):
+        png = card_png(c)
+        if not png:
+            return
+        lang = c.get("lang", "en")
+        if png not in images[lang]:
+            images[lang].append(png)
+        back = card_back_png(c)
+        if back:
+            backs[png] = back
+
+    add(card)  # the linked print comes first
+
+    oracle_id = card.get("oracle_id")
+    if oracle_id:
+        next_url = "https://api.scryfall.com/cards/search"
+        params = {
+            "q": f"oracleid:{oracle_id} lang:any",
+            "unique": "prints",
+            "include_multilingual": "true",
+            "include_extras": "true",
+        }
+    else:
+        # No oracle id: fall back to Scryfall's own link (English prints only)
+        next_url = card.get("prints_search_uri")
+        params = None
+
+    complete = True
+    while next_url:
+        data = scryfall_get(next_url, params)
+        params = None  # next_page already contains the query
+        if data is None:
+            complete = False
+            break
+        for p in data.get("data", []):
+            add(p)
+        next_url = data.get("next_page") if data.get("has_more") else None
 
     result = {"images": dict(images), "backs": backs}
-    if result["images"]:
+    if result["images"] and complete:  # don't cache a partial result
         cache_set(uri, result)
     return result
 
@@ -576,26 +587,48 @@ def collect_tokens(names, skip=frozenset()) -> dict:
 
 
 def extract_commanders(deck_json: dict) -> list:
-    """Return a list of commander card names from a deck JSON."""
+    """Names of the deck's leader cards (Commander / Oathbreaker / Signature Spell). Empty for 60-card decks."""
     return [
         entry["card"]["oracleCard"]["name"]
         for entry in deck_json.get("cards", [])
-        if "Commander" in entry.get("categories", [])
+        if any(c.lower() in LEADER_CATEGORIES for c in entry.get("categories", []))
     ]
+
+
+def leader_label(deck_json: dict):
+    """'Commander', 'Oathbreaker'... or None if the deck has no leader cards."""
+    for entry in deck_json.get("cards", []):
+        for c in entry.get("categories", []):
+            if c.lower() in LEADER_CATEGORIES:
+                return LEADER_CATEGORIES[c.lower()]
+    return None
+
+
+def printing_image(card_data: dict, uid):
+    """Front PNG of the exact printing chosen in Archidekt, or None."""
+    if not uid:
+        return None
+    png = (card_data.get("ids") or {}).get(uid)
+    if png:
+        return png
+    # Not in the search results (e.g. a page failed): ask Scryfall for that printing directly
+    card = scryfall_get(f"https://api.scryfall.com/cards/{uid}")
+    return card_png(card) if card else None
 
 
 def extract_cards(deck_json: dict) -> list:
     """Extract card info, grouped by section, prepending the Card Back."""
     excluded = get_excluded_categories(deck_json)
 
-    entries = {}  # (name, section) -> quantity
+    entries = {}  # (name, section, uid) -> quantity
     for entry in deck_json.get("cards", []):
-        name = entry["card"]["oracleCard"]["name"]
+        card = entry["card"]
+        name = card["oracleCard"]["name"]
         section = classify_entry(entry, excluded)
-        key = (name, section)
+        key = (name, section, card.get("uid"))
         entries[key] = entries.get(key, 0) + entry["quantity"]
 
-    unique_names = {name for name, _ in entries}
+    unique_names = {name for name, _, _ in entries}
     images_by_name = {}
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = {executor.submit(fetch_scryfall_images, n): n for n in unique_names}
@@ -607,27 +640,29 @@ def extract_cards(deck_json: dict) -> list:
                 images_by_name[name] = {"images": {}, "dfc_back": None, "tokens": []}
 
     cards = []
-    for (name, section), quantity in entries.items():
+    for (name, section, uid), quantity in entries.items():
         card_data = images_by_name.get(name, {})
         cards.append({
             "name": name,
             "images": card_data.get("images", {}),
             "backs": card_data.get("backs", {}),
+            "default_image": printing_image(card_data, uid),
             "dfc_back": card_data.get("dfc_back"),
             "tokens": card_data.get("tokens", []),
             "quantity": quantity,
             "section": section,
         })
 
-    existing_tokens = {n.lower() for (n, s) in entries if s == "token"}
-    printed_names = {n for (n, s) in entries if s in ("commander", "main")}
+    existing_tokens = {n.lower() for (n, s, _) in entries if s == "token"}
+    printed_names = {n for (n, s, _) in entries if s in ("commander", "main")}
     for token in collect_tokens(printed_names, existing_tokens).values():
-        images = fetch_token_image(token["uri"]).get("images", {})
+        token_data = fetch_token_image(token["uri"])
+        images = token_data.get("images", {})
         if images:
             cards.append({
                 "name": token["name"],
                 "images": images,
-                "backs": card_data.get("backs", {}),
+                "backs": token_data.get("backs", {}),
                 "dfc_back": None,
                 "tokens": [],
                 "quantity": 1,
@@ -673,20 +708,22 @@ def home():
 
 @app.route("/<deck_id>/")
 def show_deck(deck_id):
-    """Display a deck page with cards and commander information."""
+    """Display a deck page with cards and format information."""
     try:
         deck = fetch_deck(deck_id)
         cards = extract_cards(deck)
         commanders = extract_commanders(deck)
         total = sum(c["quantity"] for c in cards if c["section"] in ("commander", "main"))
-        sections = group_sections(cards)
-        label = " / ".join(commanders) if commanders else "Commander"
+        label = leader_label(deck)
+        sections = group_sections(cards, label)
+        title = " / ".join(commanders) if commanders else deck.get("name") or "Deck"
 
         return render_template(
             "index.html",
             cards=cards,
             sections=sections,
-            commander_label=label,
+            commander_label=title,
+            deck_format=get_deck_format(deck),
             total_cards=total,
             deck_id=deck_id,
             default_lang=DEFAULT_LANGUAGE,
@@ -699,6 +736,7 @@ def show_deck(deck_id):
             cards=[],
             sections=[],
             commander_label=None,
+            deck_format=None,
             total_cards=0,
             deck_id=None,
             default_lang=DEFAULT_LANGUAGE,
@@ -757,12 +795,13 @@ def generate_pdf(deck_id):
     back_image = data.get("back")
 
     try:
-        commanders = extract_commanders(fetch_deck(deck_id))
-        commander = " / ".join(commanders) if commanders else "Arcana Proxy"
+        deck = fetch_deck(deck_id)
+        commanders = extract_commanders(deck)
+        title = " / ".join(commanders) if commanders else deck.get("name") or "Arcana Proxy"
     except Exception:
-        commander = "Arcana Proxy"
+        title = "Arcana Proxy"
 
-    filename = f"{commander}.pdf".replace(" ", "_")
+    filename = re.sub(r"[^\w\-]+", "_", title).strip("_") + ".pdf"
 
     buffer = BytesIO()
     make_pdf_from_cards(cards, buffer, back_image)
@@ -783,5 +822,7 @@ if __name__ == "__main__":
     app.run(
         host="127.0.0.1",
         port=5000,
+        # port=443,
+        # ssl_context=("server.crt", "server.key"),
         debug=False
     )
