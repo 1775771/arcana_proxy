@@ -1,6 +1,6 @@
 # Arcana Proxy
 
-A small Flask web app that turns an [Archidekt](https://archidekt.com) deck into a printable A4 PDF of Magic: The Gathering proxies. Load a deck, pick the art you want for each card, and download a sheet-ready PDF with 9 cards per page, optionally with matching backs for double-sided printing.
+A small Flask web app that turns an [Archidekt](https://archidekt.com) deck into a printable A4 PDF of Magic: The Gathering proxies. Load a deck of any format, start from the printings the deck owner chose, swap the art of any card, and download a sheet-ready PDF with 9 cards per page, optionally with matching backs for double-sided printing.
 
 Card data and images come from [Scryfall](https://scryfall.com).
 
@@ -8,12 +8,13 @@ Card data and images come from [Scryfall](https://scryfall.com).
 
 ## Features
 
-- **Load any public Archidekt deck** by pasting its URL, with a live loading bar and time estimate.
-- **Choose the art** of every card from all its printings, in any language Scryfall has.
+- **Load any public Archidekt deck**, of any format (Commander, Oathbreaker, Modern, Standard, Pauper, ...), by pasting its URL, with a live loading bar and time estimate. The deck format is shown in the page header.
+- **Starts from the deck's own art.** Every card opens on the exact printing chosen in Archidekt. If the same card appears with different printings (basic lands, for example), each printing gets its own tile.
+- **Choose the art** of every card from all its printings, in any language Scryfall has. The picker opens on the language of the card's current art.
 - **Deck split into sections:**
-  - **Back / Commander**: the card back and your commander(s).
+  - **Back**: the card back. In decks with leader cards it becomes **Back / Commander**, **Back / Oathbreaker**, and so on, and also holds the leader cards (Commander, Oathbreaker and Signature Spell).
   - **Main Deck**: everything included in the deck.
-  - **Tokens**: tokens listed in the deck, plus the tokens your commander and main deck cards create (deduplicated by name).
+  - **Tokens**: tokens listed in the deck, plus the tokens created by the leader and main deck cards (deduplicated by name). Tokens have art in every language Scryfall has, like cards.
   - **Rest**: maybeboard, sideboard and other cards not included in the deck.
 - **Custom card backs** from your own images (see below).
 - **Double-faced cards**: each front art is linked to its own back face. A *Flip card* button shows the back on the page.
@@ -49,7 +50,7 @@ Then open <http://127.0.0.1:5000> in your browser.
 
 1. Paste an Archidekt deck URL, for example `https://archidekt.com/decks/1234567/my-deck`, and click **Load deck**.
 2. Wait for the card art to be fetched. Repeated loads are faster because results are cached.
-3. Click **Change art** on any card to pick another printing or language. Use **Flip card** on double-faced cards to check the back.
+3. Each card starts on the printing from the Archidekt deck. Click **Change art** to pick another printing or language. Use **Flip card** on double-faced cards to check the back.
 4. Click **Change art** on the **Card Back** to pick one of your local backs.
 5. Use the switches in the section headings to choose what to print:
    - **Print card back**: on by default. Adds the back pages.
@@ -57,7 +58,22 @@ Then open <http://127.0.0.1:5000> in your browser.
    - **Print rest**: off by default.
 6. Click **Done** to download the PDF.
 
-The commander and main deck are always printed.
+The leader cards and the main deck are always printed.
+
+## Deck formats
+
+The header shows the deck name or leader(s), the format and the card count, for example `Atraxa — Commander / EDH — 100 cards` or `My Deck — Modern — 60 cards`.
+
+- **Leader cards** are cards in the Archidekt categories *Commander*, *Oathbreaker* or *Signature Spell*. They go in the first section, which is labeled after the deck type (**Back / Commander**, **Back / Oathbreaker**).
+- **Decks without leader cards** (Standard, Modern, Pauper, ...) have a first section called just **Back**, and use the deck name as the title and as the PDF file name.
+- The format name comes from Archidekt's numeric format id, listed in `DECK_FORMATS` in `app.py`. An id that isn't in the list is shown as "Deck". Add or correct entries there if a format is labeled wrongly.
+
+## Art and languages
+
+- Every card is searched on Scryfall by name, across all printings and all languages, following every page of results. Heavily reprinted cards (basic lands, Sol Ring, ...) have hundreds of printings, so they take a few extra requests.
+- The starting art comes from the printing id (`uid`) that Archidekt stores for each card. If Archidekt gives no id, or Scryfall has no matching printing, the card starts on the first art in `DEFAULT_LANGUAGE`, or English.
+- The art picker opens on the language of the card's current art. If that language isn't `DEFAULT_LANGUAGE`, all languages are shown, even when `ONLY_DEFAULT_LANGUAGE` is on, so the current art can be found.
+- Tokens are looked up by their Scryfall oracle id, so they also have every printing in every language. A token has no printing in the Archidekt deck to start from, so its tile opens on the first art in `DEFAULT_LANGUAGE`, or English.
 
 ## Card backs
 
@@ -81,8 +97,10 @@ All settings are constants near the top of `app.py` or in the deck section:
 | Setting | What it does |
 | --- | --- |
 | `PRINT_SCALE` | Scales the cards in the PDF (see Printing). |
-| `DEFAULT_LANGUAGE` | Language shown first in the art picker (`"en"`, `"fr"`, `"de"`, `"es"`, `"ja"`, ...). |
+| `DEFAULT_LANGUAGE` | Language used for tokens and as the fallback art language, and shown first in the art picker when the card's current art is in it (`"en"`, `"fr"`, `"de"`, `"es"`, `"ja"`, ...). |
 | `ONLY_DEFAULT_LANGUAGE` | `True` hides other languages in the art picker until "Show all languages" is ticked. |
+| `DECK_FORMATS` | Maps Archidekt format ids to the names shown in the header. |
+| `LEADER_CATEGORIES` | Archidekt categories treated as leader cards, and the label used for each. |
 | `IMAGE_CACHE_MAX_BYTES` | Size limit of the in-memory Scryfall cache (50 MB by default). |
 | `SCRYFALL_RATE` | Maximum Scryfall requests per second (5 by default). |
 | `app.run(host, port, debug)` | Where the server listens. Defaults to `127.0.0.1:5000`. |
@@ -116,8 +134,10 @@ arcana_proxy/
 ## Notes and limitations
 
 - The app runs with `debug=False`, so **restart it** after changing `app.py` or a template. Hard refresh the browser (Ctrl+F5) after changing CSS or JS.
-- Scryfall is rate limited, so the first load of a large deck takes a while. Cached cards load instantly until the server is restarted, because the cache lives in memory.
+- Scryfall is rate limited, so the first load of a large deck takes a while, and cards with many printings take longer because every page of results is fetched. The time estimate on the loading screen is therefore optimistic for decks with many basic lands. Cached cards load instantly until the server is restarted, because the cache lives in memory. Restart the app after updating, so old cached results don't hide the new data.
 - Tokens are found through Scryfall's related-card data. A token that Scryfall has no image for is skipped.
+- Tokens are deduplicated by name, so two different tokens that share a name (for example a 1/1 Soldier and a 2/2 Soldier) appear as one.
+- Cards are matched on Scryfall by name. Custom cards that exist only on Archidekt have no art, and a few card names containing a double quote can fail to match.
 - Cards with a split or flip layout (for example Fire // Ice) are a single image and aren't treated as double-faced.
 - Double-faced back faces are only printed when **Print card back** is on, because that option controls the double-sided pages.
 
