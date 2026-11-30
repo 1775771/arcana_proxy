@@ -216,8 +216,9 @@ def get_image_reader(src):
 
 
 def make_pdf_from_cards(cards: list, buffer: BytesIO, back_image=None):
-    """Generate a PDF of cards. With back_image, each page of fronts is followed by a mirrored page of backs.
-    A card's own back face (double-faced cards) replaces the generic back."""
+    """Generate a PDF of cards. After each page of fronts comes a mirrored page of backs
+    whenever at least one card on that page has a back. A card's own back face (double-faced
+    cards) is always used. Other cards get `back_image` (Print card back on), or a blank slot."""
     c = canvas.Canvas(buffer, pagesize=A4)
     readers = {}
 
@@ -226,7 +227,7 @@ def make_pdf_from_cards(cards: list, buffer: BytesIO, back_image=None):
             readers[src] = get_image_reader(src)
         return readers[src]
 
-    page_backs = []   # back image for each card on the current page
+    page_backs = []   # back image (or None) for each card on the current page
     printed = 0
 
     def slot(pos, mirrored=False):
@@ -242,9 +243,11 @@ def make_pdf_from_cards(cards: list, buffer: BytesIO, back_image=None):
         if not page_backs:
             return
         c.showPage()
-        if back_image:
+        if any(page_backs):  # skip the back page entirely if nothing on it has a back
             draw_guides(c)
             for pos, back_src in enumerate(page_backs):
+                if not back_src:
+                    continue  # blank slot for cards without a back
                 img = reader(back_src)
                 if img:
                     x, y = slot(pos, mirrored=True)
@@ -257,7 +260,7 @@ def make_pdf_from_cards(cards: list, buffer: BytesIO, back_image=None):
         quantity = card.get("quantity", 1)
         if not image_url:
             continue
-        back_src = card.get("back") or back_image
+        back_src = card.get("back") or back_image  # own back face first, else the generic back (or None)
 
         for _ in range(quantity):
             if not page_backs:
@@ -398,7 +401,7 @@ def fetch_scryfall_images(card_name: str) -> dict:
     if cached is not None:
         return cached
 
-    empty = {"images": {}, "backs": {}, "ids": {}, "dfc_back": None, "tokens": []}
+    empty = {"images": {}, "backs": {}, "ids": {}, "oracles": {}, "dfc_back": None, "tokens": []}
     params = {
         "q": f'!"{card_name}" lang:any',
         "unique": "prints",
@@ -423,7 +426,8 @@ def fetch_scryfall_images(card_name: str) -> dict:
 
     images_by_lang = defaultdict(list)
     back_map = {}
-    ids_map = {}  # Scryfall printing id -> front PNG
+    ids_map = {}      # Scryfall printing id -> front PNG
+    oracles_map = {}  # Scryfall printing id -> oracle id
     dfc_back_image = None
     tokens = []
 
@@ -433,21 +437,24 @@ def fetch_scryfall_images(card_name: str) -> dict:
         if png:
             images_by_lang[lang].append(png)
             ids_map[card["id"]] = png
+            oracles_map[card["id"]] = card_oracle_id(card)
             back_png = card_back_png(card)
             if back_png:
                 back_map[png] = back_png
                 dfc_back_image = dfc_back_image or back_png
 
-        for part in card.get("all_parts", []):
-            if part.get("component") == "token":
-                t_name = part.get("name")
-                if t_name and not any(t["name"] == t_name for t in tokens):
-                    tokens.append({"name": t_name, "uri": part.get("uri")})
+        # Tokens are the same for every printing of a card: take them from the first one that has any
+        if not tokens:
+            for part in card.get("all_parts", []):
+                if part.get("component") == "token" and part.get("uri"):
+                    if not any(t["uri"] == part["uri"] for t in tokens):
+                        tokens.append({"name": part.get("name"), "uri": part["uri"]})
 
     result = {
         "images": dict(images_by_lang),
         "backs": back_map,
         "ids": ids_map,
+        "oracles": oracles_map,
         "dfc_back": dfc_back_image,
         "tokens": tokens,
     }
@@ -466,12 +473,29 @@ def scryfall_throttle():
         last_scryfall_request = time.monotonic()
 
 
+def scryfall_card_by_id(uid):
+    """One printing by Scryfall id, cached (misses too, until the server restarts)."""
+    key = f"id:{uid}"
+    cached = cache_get(key)
+    if cached is not None:
+        return cached or None
+    card = scryfall_get(f"https://api.scryfall.com/cards/{uid}")
+    cache_set(key, card or {})
+    return card
+
+
 def card_png(card: dict):
     """Front-face PNG URL of a Scryfall card object."""
     png = (card.get("image_uris") or {}).get("png")
     if not png and card.get("card_faces"):
         png = (card["card_faces"][0].get("image_uris") or {}).get("png")
     return png
+
+
+def card_oracle_id(card: dict):
+    """Oracle id of a Scryfall card object (taken from the first face if needed)."""
+    faces = card.get("card_faces") or [{}]
+    return card.get("oracle_id") or faces[0].get("oracle_id")
 
 
 def card_back_png(card: dict):
@@ -483,11 +507,13 @@ def card_back_png(card: dict):
 
 
 def scryfall_get(url: str, params=None):
-    """Throttled GET against Scryfall with 429 retry. Returns JSON or None."""
+    """Throttled GET against Scryfall with 429 retry. Returns JSON or None (404 is not retried)."""
     for attempt in range(3):
         try:
             scryfall_throttle()
             r = requests.get(url, params=params, headers=SCRYFALL_HEADERS, timeout=10)
+            if r.status_code == 404:
+                return None
             if r.status_code == 429:
                 time.sleep(1.5 * (attempt + 1))
                 continue
@@ -499,14 +525,20 @@ def scryfall_get(url: str, params=None):
 
 
 def fetch_token_image(uri: str) -> dict:
-    """Fetch a token and all its printings in every language: {"images": {lang: [png, ...]}, "backs": {...}}."""
-    cached = cache_get(uri)
+    """Fetch a token and all its printings in every language.
+    Returns {"images": {lang: [png, ...]}, "backs": {...}, "oracle_id": str|None}."""
+    card = cache_get(f"card:{uri}")
+    if card is None:
+        card = scryfall_get(uri)
+        if not card:
+            return {"images": {}, "backs": {}, "oracle_id": None}
+        cache_set(f"card:{uri}", card)
+
+    oracle_id = card_oracle_id(card)
+    cache_key = f"token:{oracle_id or uri}"
+    cached = cache_get(cache_key)
     if cached is not None:
         return cached
-
-    card = scryfall_get(uri)
-    if not card:
-        return {"images": {}, "backs": {}}
 
     images = defaultdict(list)
     backs = {}
@@ -524,7 +556,6 @@ def fetch_token_image(uri: str) -> dict:
 
     add(card)  # the linked print comes first
 
-    oracle_id = card.get("oracle_id")
     if oracle_id:
         next_url = "https://api.scryfall.com/cards/search"
         params = {
@@ -534,14 +565,13 @@ def fetch_token_image(uri: str) -> dict:
             "include_extras": "true",
         }
     else:
-        # No oracle id: fall back to Scryfall's own link (English prints only)
         next_url = card.get("prints_search_uri")
         params = None
 
     complete = True
     while next_url:
         data = scryfall_get(next_url, params)
-        params = None  # next_page already contains the query
+        params = None
         if data is None:
             complete = False
             break
@@ -549,20 +579,10 @@ def fetch_token_image(uri: str) -> dict:
             add(p)
         next_url = data.get("next_page") if data.get("has_more") else None
 
-    result = {"images": dict(images), "backs": backs}
-    if result["images"] and complete:  # don't cache a partial result
-        cache_set(uri, result)
+    result = {"images": dict(images), "backs": backs, "oracle_id": oracle_id}
+    if result["images"] and complete:
+        cache_set(cache_key, result)
     return result
-
-
-def archidekt_token_names(deck_json: dict) -> set:
-    """Lowercase names of tokens already listed in the Archidekt deck."""
-    excluded = get_excluded_categories(deck_json)
-    return {
-        entry["card"]["oracleCard"]["name"].lower()
-        for entry in deck_json.get("cards", [])
-        if classify_entry(entry, excluded) == "token"
-    }
 
 
 def printed_card_names(deck_json: dict) -> set:
@@ -575,15 +595,46 @@ def printed_card_names(deck_json: dict) -> set:
     }
 
 
-def collect_tokens(names, skip=frozenset()) -> dict:
-    """Unique tokens (by name) produced by the given cards, ignoring names in `skip`."""
-    tokens = {}
+def token_oracle_id(name: str, uid, card_data: dict):
+    """Oracle id of a card of the deck, from its chosen printing."""
+    oid = (card_data.get("oracles") or {}).get(uid)
+    if oid or not uid:
+        return oid
+    card = scryfall_card_by_id(uid)
+    return card_oracle_id(card) if card else None
+
+
+def deck_token_oracles(deck_json: dict) -> set:
+    """Oracle ids of the tokens already listed in the Archidekt deck."""
+    excluded = get_excluded_categories(deck_json)
+    result = set()
+    for entry in deck_json.get("cards", []):
+        if classify_entry(entry, excluded) != "token":
+            continue
+        name = entry["card"]["oracleCard"]["name"]
+        oid = token_oracle_id(name, entry["card"].get("uid"), fetch_scryfall_images(name))
+        if oid:
+            result.add(oid)
+    return result
+
+
+def iter_tokens(names, skip=frozenset()):
+    """Yield (token name, token data) once per distinct token (by oracle id) made by the given cards."""
+    seen_uris, seen = set(), set(skip)
     for name in sorted(names):
         for t in fetch_scryfall_images(name).get("tokens", []):
-            key = (t.get("name") or "").lower()
-            if key and key not in skip and t.get("uri") and key not in tokens:
-                tokens[key] = t
-    return tokens
+            uri = t.get("uri")
+            if not uri or uri in seen_uris:
+                continue
+            seen_uris.add(uri)
+            data = fetch_token_image(uri)
+            if not data.get("images"):
+                continue
+            key = data.get("oracle_id") or uri
+            if key in seen:
+                continue
+            seen.add(key)
+            yield t.get("name"), data
 
 
 def extract_commanders(deck_json: dict) -> list:
@@ -611,8 +662,7 @@ def printing_image(card_data: dict, uid):
     png = (card_data.get("ids") or {}).get(uid)
     if png:
         return png
-    # Not in the search results (e.g. a page failed): ask Scryfall for that printing directly
-    card = scryfall_get(f"https://api.scryfall.com/cards/{uid}")
+    card = scryfall_card_by_id(uid)
     return card_png(card) if card else None
 
 
@@ -642,9 +692,21 @@ def extract_cards(deck_json: dict) -> list:
     cards = []
     for (name, section, uid), quantity in entries.items():
         card_data = images_by_name.get(name, {})
+        images = card_data.get("images", {})
+
+        # A token listed in the deck: only offer printings of that exact token (not other tokens with the same name)
+        if section == "token":
+            oid = token_oracle_id(name, uid, card_data)
+            if oid:
+                allowed = {png for pid, png in (card_data.get("ids") or {}).items()
+                           if (card_data.get("oracles") or {}).get(pid) == oid}
+                filtered = {l: [p for p in lst if p in allowed] for l, lst in images.items()}
+                filtered = {l: lst for l, lst in filtered.items() if lst}
+                images = filtered or images
+
         cards.append({
             "name": name,
-            "images": card_data.get("images", {}),
+            "images": images,
             "backs": card_data.get("backs", {}),
             "default_image": printing_image(card_data, uid),
             "dfc_back": card_data.get("dfc_back"),
@@ -653,21 +715,19 @@ def extract_cards(deck_json: dict) -> list:
             "section": section,
         })
 
-    existing_tokens = {n.lower() for (n, s, _) in entries if s == "token"}
+    existing = {token_oracle_id(n, u, images_by_name.get(n, {}))
+                for (n, s, u) in entries if s == "token"} - {None}
     printed_names = {n for (n, s, _) in entries if s in ("commander", "main")}
-    for token in collect_tokens(printed_names, existing_tokens).values():
-        token_data = fetch_token_image(token["uri"])
-        images = token_data.get("images", {})
-        if images:
-            cards.append({
-                "name": token["name"],
-                "images": images,
-                "backs": token_data.get("backs", {}),
-                "dfc_back": None,
-                "tokens": [],
-                "quantity": 1,
-                "section": "token",
-            })
+    for token_name, token_data in iter_tokens(printed_names, existing):
+        cards.append({
+            "name": token_name,
+            "images": token_data["images"],
+            "backs": token_data.get("backs", {}),
+            "dfc_back": None,
+            "tokens": [],
+            "quantity": 1,
+            "section": "token",
+        })
 
     cards.sort(key=lambda c: (SECTION_ORDER[c["section"]], c["name"].lower()))
 
@@ -694,15 +754,23 @@ def fetch_deck(deck_id: str) -> dict:
 # Flask
 
 
+def parse_deck_id(text: str):
+    """Deck id from a full Archidekt link, or from a bare numeric id. None if neither."""
+    text = (text or "").strip()
+    if text.isdigit():
+        return text
+    match = re.search(r"/decks/(\d+)", text)
+    return match.group(1) if match else None
+
+
 @app.route("/", methods=["GET", "POST"])
 def home():
     """Render home page and handle deck URL submissions."""
     if request.method == "POST":
-        url = request.form.get("deck_url", "").strip()
-        match = re.search(r"/decks/(\d+)", url)
-        if match:
-            return redirect(f"/{match.group(1)}/")
-        return render_template("index.html", cards=[], error="Invalid Archidekt URL")
+        deck_id = parse_deck_id(request.form.get("deck_url", ""))
+        if deck_id:
+            return redirect(f"/{deck_id}/")
+        return render_template("index.html", cards=[], error="Invalid Archidekt URL or deck id")
     return render_template("index.html", cards=[], error=None)
 
 
@@ -768,11 +836,15 @@ def stream_deck(deck_id):
                 completed += 1
                 yield f"data: {json.dumps({'type': 'progress', 'completed': completed, 'total': total_unique, 'card': name})}\n\n"
 
+            # Resolve the exact printings now, so the deck page doesn't have to
+            for entry in deck_json.get("cards", []):
+                n = entry["card"]["oracleCard"]["name"]
+                printing_image(fetch_scryfall_images(n), entry["card"].get("uid"))
+
             # Token phase
-            skip = archidekt_token_names(deck_json)
-            for token in collect_tokens(printed_card_names(deck_json), skip).values():
-                fetch_token_image(token["uri"])
-                yield f"data: {json.dumps({'type': 'progress', 'completed': total_unique, 'total': total_unique, 'card': 'token ' + token['name']})}\n\n"
+            skip = deck_token_oracles(deck_json)
+            for token_name, _ in iter_tokens(printed_card_names(deck_json), skip):
+                yield f"data: {json.dumps({'type': 'progress', 'completed': total_unique, 'total': total_unique, 'card': 'token ' + token_name})}\n\n"
 
             yield f"data: {json.dumps({'type': 'complete'})}\n\n"
         except Exception as e:

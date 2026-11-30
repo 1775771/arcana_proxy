@@ -51,15 +51,21 @@ function formatTimeRemaining(seconds) {
 }
 
 // Real-Time SSE Deck Fetching & Progress Countdown
+function parseDeckId(text) {
+    text = (text || "").trim();
+    if (/^\d+$/.test(text)) return text;
+    const match = text.match(/\/decks\/(\d+)/);
+    return match ? match[1] : null;
+}
+
 document.querySelectorAll("form.home-search-form, form.deck-search").forEach(form => {
     form.addEventListener("submit", (e) => {
         const input = form.querySelector('input[name="deck_url"]');
-        const url = input?.value.trim() || "";
-        const match = url.match(/\/decks\/(\d+)/);
+        const deckId = parseDeckId(input?.value);
 
-        if (match) {
+        if (deckId) {
             e.preventDefault();
-            startDeckLoadingStream(match[1]);
+            startDeckLoadingStream(deckId);
         }
     });
 });

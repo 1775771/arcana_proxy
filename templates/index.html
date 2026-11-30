@@ -40,7 +40,7 @@
         {% if cards %}
         <form method="POST" action="/" class="deck-search">
             <input type="text" name="deck_url"
-                   placeholder="Paste Archidekt deck URL"
+                   placeholder="Paste an Archidekt deck URL or id"
                    required>
             <button type="submit">Load</button>
         </form>
@@ -55,7 +55,7 @@
     <img src="{{ url_for('static', filename='logo.png') }}" alt="Logo" class="home-logo">
     <form method="POST" class="home-search-form">
         <input type="text" name="deck_url"
-               placeholder="Paste an Archidekt deck URL"
+               placeholder="Paste an Archidekt deck URL or id"
                required>
         <button type="submit">Load deck</button>
     </form>
