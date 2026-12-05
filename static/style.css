@@ -11,8 +11,10 @@
    9. Done button
    10. Modals (art selector, language selector)
    11. Progress & status modals
-   12. Unused / legacy
-   13. Utilities
+   12. Print settings modal
+   13. Error and warning banners
+   14. Unused / legacy
+   15. Utilities
    ========================================================================== */
 
 
@@ -92,6 +94,7 @@ body {
     flex-shrink: 0;
 }
 
+.icon-button,
 #theme-toggle {
     font-size: 1.2em;
     cursor: pointer;
@@ -145,7 +148,7 @@ body {
 /* 5. Home page */
 
 .home-search {
-    height: calc(100vh - 120px);
+    min-height: calc(100vh - 120px);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -342,8 +345,17 @@ body {
     border-radius: 8px;
 }
 
+/* A card Scryfall has no image for */
+.card-image.missing {
+    box-sizing: border-box;
+    border: 1px dashed var(--border);
+    font-size: 0.85em;
+    text-align: center;
+    opacity: 0.6;
+}
+
 .art-button {
-    flex-grow: 1;
+    flex-grow: 0;
     padding: 6px 8px;
     background: var(--button-bg);
     border: 1px solid var(--border);
@@ -356,6 +368,15 @@ body {
 
 .art-button:hover {
     border-color: #4caf50;
+}
+
+.art-button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.art-button:disabled:hover {
+    border-color: var(--border);
 }
 
 .flip-button {
@@ -373,6 +394,156 @@ body {
 
 .flip-button:hover {
     border-color: #4caf50;
+}
+
+/* "Print" checkbox under each card */
+/* "Print" pill under each card: the real checkbox is hidden, .print-box is drawn instead */
+.card-print {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 11px 4px 6px;
+    background: var(--button-bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 0.85em;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.card-print:hover {
+    border-color: #4caf50;
+}
+
+.card-print input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+}
+
+.print-box {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    border: 2px solid rgba(127, 127, 127, 0.6);
+    border-radius: 50%;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+/* the tick */
+.print-box::after {
+    content: "";
+    width: 4px;
+    height: 8px;
+    margin-top: -2px;
+    border: solid #ffffff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+
+.card-print input:checked + .print-box {
+    background: #4caf50;
+    border-color: #4caf50;
+}
+
+.card-print input:checked + .print-box::after {
+    opacity: 1;
+}
+
+.card-print input:focus-visible + .print-box {
+    outline: 2px solid #4caf50;
+    outline-offset: 2px;
+}
+
+/* switched off: the pill turns quiet along with the dimmed card */
+.card.skipped .card-print {
+    opacity: 0.7;
+}
+
+.card.skipped .card-image,
+.card.skipped .card-name {
+    opacity: 0.35;
+}
+
+
+/* Copies of a card: - 3 + and the Print box */
+
+.card-controls {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 8px;
+    gap: 8px;
+}
+
+.qty-controls {
+    display: flex;
+    align-items: center;
+    background: var(--button-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.qty-btn {
+    background: none;
+    border: none;
+    color: var(--text);
+    padding: 4px 10px;
+    font-weight: bold;
+    font-size: 1em;
+    cursor: pointer;
+    transition: background 0.15s;
+}
+
+.qty-btn:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.1);
+}
+
+[data-theme="dark"] .qty-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+.qty-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.card-qty-display {
+    padding: 0 6px;
+    font-size: 0.9em;
+    font-weight: bold;
+    min-width: 18px;
+    text-align: center;
+}
+
+/* Removes a card that was added by hand */
+.remove-button {
+    margin-top: 6px;
+    padding: 5px 8px;
+    width: 100%;
+    background: var(--button-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-size: 0.8em;
+    cursor: pointer;
+    transition: border-color 0.2s;
+}
+
+.remove-button:hover {
+    border-color: #dc3545;
 }
 
 
@@ -486,6 +657,7 @@ body {
 
 .modal-image {
     width: 100%;
+    aspect-ratio: 5 / 7;
     border-radius: 8px;
     cursor: pointer;
     transition: transform 0.15s ease, outline 0.15s ease;
@@ -532,7 +704,256 @@ body {
 }
 
 
-/* 12. Unused / legacy
+/* 12. Print settings modal */
+
+.settings-content {
+    max-width: 560px;
+    height: auto;
+    max-height: 90vh;
+}
+
+.settings-content h3 {
+    margin: 0 0 4px;
+}
+
+.settings-note {
+    margin: 0 0 16px;
+    font-size: 0.85em;
+    opacity: 0.7;
+}
+
+.settings-grid {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 14px 12px;
+    align-items: start;
+}
+
+.settings-grid > label {
+    padding-top: 7px;
+    font-weight: bold;
+    font-size: 0.9em;
+}
+
+.settings-grid select,
+.settings-grid input {
+    padding: 7px 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-size: 0.95em;
+    box-sizing: border-box;
+}
+
+.settings-grid input[type="number"] {
+    width: 100%;
+    max-width: 220px;
+}
+
+.settings-grid small {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.78em;
+    opacity: 0.7;
+    line-height: 1.35;
+}
+
+.inline-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.inline-row input[type="number"] {
+    max-width: none;
+    flex: 1;
+}
+
+.settings-button {
+    padding: 7px 14px;
+    background: var(--button-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 0.9em;
+    transition: border-color 0.2s;
+}
+
+.settings-button:hover {
+    border-color: #4caf50;
+}
+
+.settings-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 22px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+}
+
+
+/* 13. Banners, import box and Add cards panel */
+
+.error-banner {
+    margin: 16px 20px 0;
+    padding: 12px 16px;
+    background: rgba(220, 53, 69, 0.12);
+    border: 1px solid rgba(220, 53, 69, 0.6);
+    border-radius: 6px;
+    text-align: center;
+}
+
+
+/* Top bar text button ("Add cards") */
+.top-button {
+    padding: 8px 12px;
+    background: var(--button-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 0.95em;
+    font-weight: bold;
+    transition: border-color 0.2s;
+}
+
+.top-button:hover {
+    border-color: #4caf50;
+}
+
+
+/* Import box on the home page */
+.import-box {
+    width: min(620px, 92vw);
+}
+
+.import-box summary {
+    cursor: pointer;
+    text-align: center;
+    opacity: 0.8;
+    padding: 6px;
+}
+
+.import-box summary:hover {
+    opacity: 1;
+}
+
+.import-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+.import-form textarea,
+.add-content textarea,
+.settings-content textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.95em;
+    resize: vertical;
+}
+
+.import-form input[type="text"],
+.settings-content input[type="text"],
+.settings-content input[type="number"] {
+    padding: 8px 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-size: 0.95em;
+    box-sizing: border-box;
+}
+
+.import-form .inline-row input[type="text"] {
+    flex: 1;
+}
+
+.import-form button[type="submit"] {
+    padding: 8px 16px;
+    background: var(--button-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    cursor: pointer;
+    font-weight: bold;
+    transition: background 0.2s;
+}
+
+.import-form button[type="submit"]:hover {
+    background: #4caf50;
+    color: #ffffff;
+    border-color: #4caf50;
+}
+
+.import-form small {
+    opacity: 0.7;
+    line-height: 1.4;
+}
+
+.import-error {
+    margin: 0;
+    padding: 8px 12px;
+    background: rgba(220, 53, 69, 0.12);
+    border: 1px solid rgba(220, 53, 69, 0.6);
+    border-radius: 6px;
+}
+
+
+/* Add cards panel */
+.add-label {
+    display: block;
+    margin: 14px 0 6px;
+    font-weight: bold;
+    font-size: 0.9em;
+}
+
+.settings-content #add-search {
+    flex: 1;
+    max-width: none;
+    width: auto;
+}
+
+.settings-content #add-qty {
+    width: 64px;
+    flex: none;
+}
+
+.add-actions {
+    margin-top: 10px;
+    padding-top: 0;
+    border-top: none;
+}
+
+.add-status {
+    min-height: 1.4em;
+    margin: 12px 0 0;
+    font-size: 0.9em;
+    opacity: 0.85;
+}
+
+
+.warning-banner {
+    margin: 16px 20px 0;
+    padding: 12px 16px;
+    background: rgba(255, 193, 7, 0.14);
+    border: 1px solid rgba(255, 193, 7, 0.7);
+    border-radius: 6px;
+    text-align: center;
+}
+
+
+/* 14. Unused / legacy
    Not referenced by the current index.html or app.js. Safe to delete. */
 
 .include-other {
@@ -582,53 +1003,7 @@ body {
     }
 }
 
-.card-controls {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-top: 10px;
-    gap: 8px;
-}
-
-.qty-controls {
-    display: flex;
-    align-items: center;
-    background: var(--button-bg);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-}
-
-.qty-btn {
-    background: none;
-    border: none;
-    color: var(--text);
-    padding: 4px 8px;
-    font-weight: bold;
-    font-size: 1em;
-    cursor: pointer;
-    transition: background 0.15s;
-}
-
-.qty-btn:hover {
-    background: rgba(0, 0, 0, 0.1);
-}
-
-[data-theme="dark"] .qty-btn:hover {
-    background: rgba(255, 255, 255, 0.15);
-}
-
-.card-qty-display {
-    padding: 0 6px;
-    font-size: 0.9em;
-    font-weight: bold;
-    min-width: 16px;
-    text-align: center;
-}
-
-
-/* 13. Utilities
+/* 15. Utilities
    Kept last so it wins over display rules above (.modal, etc.). */
 
 .hidden {

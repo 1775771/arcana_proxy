@@ -1,30 +1,41 @@
 {% macro card_tile(card) %}
-{% set fallback_img = (card.images.get(default_lang) or card.images.get('en') or (card.images.values() | list | first))[0] if card.images else '' %}
-{% set default_img = card.default_image or fallback_img %}
 <div class="card"
-     data-images='{{ card.images | tojson }}'
-     data-backs='{{ (card.backs or {}) | tojson }}'
-     data-front="{{ default_img }}"
+     data-id="{{ card.id }}"
+     data-oracle="{{ card.oracle_id or '' }}"
+     data-front="{{ card.front or '' }}"
+     data-back-face="{{ card.back_face or '' }}"
      data-quantity="{{ card.quantity }}"
+     data-base-quantity="{{ card.quantity }}"
      data-section="{{ card.section }}"
      data-is-back="{{ 'true' if card.is_back else 'false' }}">
-    <div class="card-name">
-        {{ card.name }}
-        {% if card.quantity > 1 %}
-            <span class="card-qty">{{ card.quantity }}</span>
-        {% endif %}
-    </div>
+    <div class="card-name">{{ card.name }}</div>
 
-    <img src="{{ default_img }}" class="card-image" alt="{{ card.name }}">
+    <img {% if card.front %}src="{{ card.front }}"{% endif %} class="card-image{% if not card.front %} missing{% endif %}" alt="{{ card.name }}" loading="lazy">
 
-    <button class="art-button">Change art</button>
+    <button class="art-button" type="button"{% if not card.is_back and not card.oracle_id %} disabled{% endif %}>Change art</button>
     <button class="flip-button hidden" type="button">Flip card</button>
+    {% if not card.is_back %}
+    <div class="card-controls">
+        <div class="qty-controls">
+            <button class="qty-btn qty-minus" type="button" aria-label="One copy less">−</button>
+            <span class="card-qty-display" aria-live="polite">{{ card.quantity }}</span>
+            <button class="qty-btn qty-plus" type="button" aria-label="One copy more">+</button>
+        </div>
+        <label class="card-print">
+            <input type="checkbox" class="print-card" checked>
+            <span class="print-box" aria-hidden="true"></span>
+            <span>Print</span>
+        </label>
+    </div>
+    <button class="remove-button hidden" type="button">Remove</button>
+    {% endif %}
 </div>
 {% endmacro %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Arcana Proxy</title>
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='mtg.png') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
@@ -44,52 +55,76 @@
                    required>
             <button type="submit">Load</button>
         </form>
+        <button id="add-cards-button" class="top-button" type="button" title="Add cards that are not in the deck">＋ Add cards</button>
+        <button id="settings-button" class="icon-button" type="button" title="Print settings">⚙️</button>
         {% endif %}
 
-        <button id="theme-toggle" title="Toggle theme">🌙</button>
+        <button id="theme-toggle" class="icon-button" title="Toggle theme">🌙</button>
     </div>
 </header>
+
+{% if error %}
+<div class="error-banner" role="alert">{{ error }}</div>
+{% endif %}
+{% if warning %}
+<div class="warning-banner" role="status">{{ warning }}</div>
+{% endif %}
 
 {% if not cards %}
 <div class="home-search">
     <img src="{{ url_for('static', filename='logo.png') }}" alt="Logo" class="home-logo">
-    <form method="POST" class="home-search-form">
+    <form method="POST" action="/" class="home-search-form">
         <input type="text" name="deck_url"
                placeholder="Paste an Archidekt deck URL or id"
                required>
         <button type="submit">Load deck</button>
     </form>
+
+    <details class="import-box"{% if import_text %} open{% endif %}>
+        <summary>Or import a deck list (Moxfield, MTGO, Arena, MTGGoldfish, TappedOut, plain text…)</summary>
+        <form method="POST" action="/import" class="import-form">
+            <textarea name="deck_text" rows="10" required
+                      placeholder="Deck&#10;4 Lightning Bolt&#10;1 Sol Ring (C21) 263&#10;&#10;Sideboard&#10;2 Negate">{{ import_text }}</textarea>
+            <div class="inline-row">
+                <input type="text" name="deck_name" maxlength="80" placeholder="Deck name (optional)">
+                <button type="submit">Import list</button>
+            </div>
+            <p class="import-error hidden" role="alert"></p>
+            <small>One card per line, with or without a quantity. A set code and number, like <code>(C21) 263</code>, picks that exact printing.
+                Headings such as <code>Commander</code>, <code>Sideboard</code> or <code>Tokens</code> are understood.</small>
+        </form>
+    </details>
 </div>
 {% endif %}
 
 {% if cards %}
 <div class="deck-info">
     <h2>
-        {{ commander_label }} — {{ deck_format }} — {{ total_cards }} cards
+        {{ commander_label }} — {{ deck_format }} — <span id="total-cards">{{ total_cards }}</span> cards
     </h2>
 </div>
 
 {% for section in sections %}
-<section class="deck-section">
+<section class="deck-section" data-section-key="{{ section.key }}">
     <h3 class="section-title">
         {{ section.title }}
         <span class="section-count">{{ section.cards | sum(attribute='quantity') }}</span>
 
-        {% if section.title == 'Back / Commander' %}
+        {% if section.key == 'back' %}
         <label class="print-toggle">
-            <input type="checkbox" id="print-back" checked>
+            <input type="checkbox" id="print-back"{% if print_defaults.back %} checked{% endif %}>
             <span class="toggle-track"></span>
             <span>Print card back</span>
         </label>
-        {% elif section.title == 'Tokens' %}
+        {% elif section.key == 'tokens' %}
         <label class="print-toggle">
-            <input type="checkbox" id="print-tokens" checked>
+            <input type="checkbox" id="print-tokens"{% if print_defaults.tokens %} checked{% endif %}>
             <span class="toggle-track"></span>
             <span>Print tokens</span>
         </label>
-        {% elif section.title == 'Rest' %}
+        {% elif section.key == 'rest' %}
         <label class="print-toggle">
-            <input type="checkbox" id="print-rest">
+            <input type="checkbox" id="print-rest"{% if print_defaults.rest %} checked{% endif %}>
             <span class="toggle-track"></span>
             <span>Print rest</span>
         </label>
@@ -102,6 +137,14 @@
     </div>
 </section>
 {% endfor %}
+
+<section class="deck-section hidden" id="added-section" data-section-key="added">
+    <h3 class="section-title">
+        Added cards
+        <span class="section-count" id="added-count">0</span>
+    </h3>
+    <div class="grid" id="added-grid"></div>
+</section>
 
 <button id="done-button" type="button">Done</button>
 {% endif %}
@@ -118,6 +161,91 @@
         <div id="art-grid"></div>
     </div>
 </div>
+
+{% if cards %}
+<!-- Model of a card tile, copied by the script for the cards you add -->
+<template id="card-template">
+    {{ card_tile({'id': '', 'name': '', 'oracle_id': 'x', 'front': '', 'back_face': '', 'quantity': 1, 'section': 'added'}) }}
+</template>
+
+<!-- Add Cards Modal -->
+<div id="add-modal" class="modal hidden">
+    <div class="modal-content settings-content">
+        <span class="close" id="add-close">&times;</span>
+        <h3>Add cards</h3>
+        <p class="settings-note">Add cards or tokens that are not in the deck. They are saved with this deck in your browser.</p>
+
+        <label for="add-search" class="add-label">Search by name</label>
+        <div class="inline-row">
+            <input type="text" id="add-search" list="add-suggestions" autocomplete="off" maxlength="100" placeholder="Start typing a card name…">
+            <input type="number" id="add-qty" min="1" max="{{ arcana_config.maxQuantity or 99 }}" value="1" aria-label="Number of copies">
+            <button type="button" id="add-search-btn" class="settings-button">Add</button>
+        </div>
+        <datalist id="add-suggestions"></datalist>
+
+        <label for="add-list" class="add-label">Or paste a list</label>
+        <textarea id="add-list" rows="6" placeholder="4 Lightning Bolt&#10;1 Sol Ring (C21) 263"></textarea>
+        <div class="settings-actions add-actions">
+            <button type="button" id="add-list-btn" class="settings-button">Add list</button>
+        </div>
+        <p id="add-status" class="add-status" role="status"></p>
+    </div>
+</div>
+
+<!-- Print Settings Modal -->
+<div id="settings-modal" class="modal hidden">
+    <div class="modal-content settings-content">
+        <span class="close" id="settings-close">&times;</span>
+        <h3>Print settings</h3>
+        <p class="settings-note">Saved in this browser. The starting values come from <code>config.py</code>.</p>
+
+        <div class="settings-grid">
+            <label for="set-paper">Paper</label>
+            <select id="set-paper">
+                {% for key, paper in paper_sizes.items() %}
+                <option value="{{ key }}">{{ paper.label }}</option>
+                {% endfor %}
+            </select>
+
+            <label for="set-scale">Scale</label>
+            <div>
+                <input type="number" id="set-scale" step="0.01" min="0.5" max="1.5">
+                <small>1 = cards drawn at exactly 63 × 88 mm. Lower makes them larger, to make up for printers that shrink the page.</small>
+            </div>
+
+            <label for="set-measured">Calibrate</label>
+            <div>
+                <div class="inline-row">
+                    <input type="number" id="set-measured" step="0.1" min="30" max="100" placeholder="Printed card width (mm)">
+                    <button type="button" id="btn-calibrate" class="settings-button">Apply</button>
+                </div>
+                <small>Print a page at 100% / Actual size, measure the width of a card, and enter it here to correct the scale.</small>
+            </div>
+
+            <label for="set-guides">Cut guides</label>
+            <select id="set-guides">
+                <option value="lines">Dashed lines</option>
+                <option value="marks">Crop marks</option>
+                <option value="none">None</option>
+            </select>
+
+            <label for="set-gap">Gap between cards (mm)</label>
+            <input type="number" id="set-gap" step="0.5" min="0" max="10">
+
+            <label for="set-bleed">Bleed (mm)</label>
+            <div>
+                <input type="number" id="set-bleed" step="0.25" min="0" max="5">
+                <small>Enlarges each card past the cut line so a crooked cut leaves no white edge. Limited to half the gap, so it needs a gap.</small>
+            </div>
+        </div>
+
+        <div class="settings-actions">
+            <button type="button" id="btn-reset-settings" class="settings-button">Reset to defaults</button>
+            <button type="button" id="btn-reset-deck" class="settings-button">Forget my choices for this deck</button>
+        </div>
+    </div>
+</div>
+{% endif %}
 
 <!-- PDF Generation Status Modal -->
 <div id="pdf-modal" class="modal hidden">
@@ -140,9 +268,7 @@
 
 {% if cards %}
 <script>
-    window.DECK_ID = "{{ deck_id }}";
-    window.DEFAULT_LANG = "{{ default_lang }}";
-    window.ONLY_DEFAULT_LANG = {{ only_default_lang | tojson }};
+    window.ARCANA = {{ arcana_config | tojson }};
 </script>
 {% endif %}
 <script src="{{ url_for('static', filename='app.js') }}"></script>
